@@ -207,6 +207,7 @@ const MENU = [
   { id: "pagos", label: "Pagos y Colegiaturas", roles: ["Administrador", "Director", "Secretaria"], construido: true },
   { id: "disciplina", label: "Disciplina", roles: ["Administrador", "Director", "Secretaria"], construido: true },
   { id: "avisos", label: "Avisos", roles: ["Administrador", "Director", "Secretaria", "Profesor"], construido: true },
+  { id: "telegram", label: "Telegram", roles: ["Administrador", "Director", "Secretaria"], construido: true },
   { id: "mobiliario", label: "Inventario/Mobiliario", roles: ["Administrador", "Director", "Secretaria"], construido: true },
   { id: "accesos", label: "Entradas y Salidas", roles: ["Administrador", "Director", "Secretaria"], construido: true },
   { id: "boletas", label: "Boletas", roles: ["Administrador", "Director", "Secretaria"], construido: true },
@@ -685,6 +686,7 @@ function renderSeccion() {
   if (state.seccion === "oficios") return renderOficios(main);
   if (state.seccion === "disciplina") return renderDisciplina(main);
   if (state.seccion === "avisos") return renderAvisos(main);
+  if (state.seccion === "telegram") return renderTelegram(main);
   if (state.seccion === "pagos") return renderColegiaturas(main);
 
   const modulo = MENU.find(m => m.id === state.seccion);
@@ -701,7 +703,8 @@ const MENU_DESCRIPCIONES = {
   asistencia: "Lista de asistencia por clase y grupo.",
   pagos: "Colegiaturas, cobros, recibos, adeudos, corte de caja, tarifas, recargos y exenciones.",
   disciplina: "Reportes de incidencias, citatorios a padres de familia y actas de acuerdos.",
-  avisos: "Comunicados para padres de familia por WhatsApp.",
+  avisos: "Comunicados para padres de familia por Telegram y WhatsApp.",
+  telegram: "Bot del instituto: enlace y QR de invitación, vinculación de padres de familia y avisos de entrada y salida de los alumnos.",
   mobiliario: "Inventario del mobiliario, etiquetas con QR, revisión y bajas.",
   accesos: "Entradas y salidas con reconocimiento facial, justificación de faltas, reporte de ausencias y reporte del personal.",
   boletas: "Boletas de calificaciones por alumno o por grupo.",
@@ -5486,7 +5489,7 @@ const BITACORA_TABLAS = {
   alumnos: "Alumnos", tutores: "Tutores", alumno_tutores: "Alumno-tutor", inscripciones: "Inscripciones",
   grupos: "Grupos", grados: "Grados", ciclos_escolares: "Ciclos escolares", materias: "Materias",
   perfiles: "Usuarios/Personal", profesor_materias_grupos: "Asignaciones", criterios_evaluacion: "Criterios de evaluación",
-  calificaciones: "Calificaciones", periodos_criterios: "Estado de criterios", solicitudes_criterios: "Solicitudes de criterios", solicitudes_calificaciones: "Solicitudes de calificaciones",
+  calificaciones: "Calificaciones", periodos_criterios: "Estado de criterios", solicitudes_criterios: "Solicitudes de criterios", solicitudes_calificaciones: "Solicitudes de calificaciones", telegram_vinculos: "Vínculos de Telegram",
   asistencia_clase: "Asistencia de clase", registros_acceso: "Entradas y salidas", rostros: "Rostros registrados",
   datos_institucion: "Datos del instituto", categorias_mobiliario: "Categorías de mobiliario", mobiliario: "Mobiliario",
 };
@@ -6446,7 +6449,14 @@ function renderAvisos(main) {
 
   async function mostrarEnvios(caja, aviso, incluirTodos = false) {
     const textoGeneral = `*${aviso.titulo}*\n\n${aviso.mensaje}\n\nSaludos y excelente día.\nInstituto Juan Bosco.`;
-    const bloqueGeneral = `
+    const bloqueTelegram = `
+      <div class="p-4 rounded-xl bg-white border mt-4" style="border-color:#E1DED5">
+        <p class="text-sm font-semibold mb-1" style="color:#1E3A8A">Enviar por Telegram</p>
+        <p class="text-xs mb-2" style="color:#6C7B8A">Llega al instante a los padres de familia ya vinculados con el bot del instituto (un mensaje por familia). Los que aún no están vinculados no lo reciben: puedes enviarles el aviso por WhatsApp.</p>
+        <div id="avTgMsg"></div>
+        <button id="avTelegram" class="px-3 py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">Enviar aviso por Telegram</button>
+      </div>`;
+    const bloqueGeneral = bloqueTelegram + `
       <div class="p-4 rounded-xl bg-white border mt-4" style="border-color:#E1DED5">
         <p class="text-sm font-semibold mb-1" style="color:#1E3A8A">Mensaje general (para grupos de WhatsApp)</p>
         <textarea id="avTextoGeneral" rows="7" class="w-full px-3 py-2 rounded-lg text-sm outline-none border" style="border-color:#E1DED5">${escHtml(textoGeneral)}</textarea>
@@ -6456,6 +6466,15 @@ function renderAvisos(main) {
         </div>
       </div>`;
     function enlazarGeneral() {
+      document.getElementById("avTelegram").addEventListener("click", async e => {
+        const m = document.getElementById("avTgMsg");
+        if (!confirm("¿Enviar este aviso por Telegram a los padres de familia vinculados?")) return;
+        const b = e.target; b.disabled = true; b.textContent = "Enviando…"; m.innerHTML = "";
+        const { data, error } = await conProgreso(sb.functions.invoke("telegram", { body: { aviso_id: aviso.id } }));
+        b.disabled = false; b.textContent = "Enviar aviso por Telegram";
+        if (error) { m.innerHTML = errBox(escHtml(await errorDeFuncion(error))); return; }
+        m.innerHTML = okBox(`Enviado a ${data.enviados} familia(s) por Telegram.` + (data.fallidos ? ` No se pudo entregar a ${data.fallidos}.` : "") + (data.sin_vincular ? ` ${data.sin_vincular} familia(s) aún no están vinculadas (envíales el aviso por WhatsApp).` : ""));
+      });
       document.getElementById("avCopiar").addEventListener("click", async e => {
         const ok = await copiarTexto(document.getElementById("avTextoGeneral").value);
         e.target.textContent = ok ? "¡Copiado!" : "No se pudo copiar";
@@ -6543,6 +6562,192 @@ function renderAvisos(main) {
       doc.scrollIntoView({ behavior: "smooth" });
     });
   }
+}
+
+
+// ============================================================
+// Módulo Telegram (bot del instituto: vinculación de tutores y avisos)
+// ============================================================
+function textoInvitacionTelegram(nombreTutor, enlace) {
+  return `Estimado(a) ${nombreTutor}:\n\nEl Instituto Juan Bosco enviará por Telegram los avisos de entrada y salida de su hijo(a) y los comunicados escolares. Para activarlo:\n\n1. Instale la aplicación Telegram (gratuita).\n2. Abra este enlace: ${enlace}\n3. Presione "Iniciar" y después "Compartir mi número" (use el celular que registró en el instituto).\n\nSolo se hace una vez. Gracias.`;
+}
+
+async function errorDeFuncion(error) {
+  try { if (error && error.context && typeof error.context.json === "function") { const j = await error.context.json(); if (j && j.error) return j.error; } } catch (e) {}
+  return (error && error.message) || "No se pudo conectar con el servicio de Telegram.";
+}
+
+async function traerTodo(construir) {
+  const todo = [];
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await construir().range(desde, desde + 999);
+    if (error) throw error;
+    todo.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return todo;
+}
+
+function renderTelegram(main) {
+  const puedeConfigurar = ["Administrador", "Director"].includes(state.perfil.rol);
+  main.innerHTML = `
+    <h2 class="text-lg font-bold mb-1" style="color:#1E3A8A">Telegram</h2>
+    <p class="text-sm mb-4" style="color:#6C7B8A">Los padres de familia se vinculan una sola vez con el bot del instituto y reciben aquí los avisos de entrada y salida de sus hijos y los comunicados.</p>
+    <div id="tgBot"></div>
+    <div id="tgEstado"></div>`;
+  const $ = id => document.getElementById(id);
+  let usuarioBot = "";
+
+  async function pintarBot() {
+    const { data } = await sb.from("datos_institucion").select("telegram_bot_usuario").eq("id", 1).maybeSingle();
+    usuarioBot = (data && data.telegram_bot_usuario || "").replace(/^@/, "").trim();
+    const enlace = usuarioBot ? `https://t.me/${usuarioBot}` : "";
+    $("tgBot").innerHTML = `
+      <div class="p-4 rounded-xl bg-white border mb-3 max-w-2xl" style="border-color:#E1DED5">
+        <p class="text-sm font-semibold mb-2" style="color:#1E3A8A">Bot del instituto</p>
+        ${puedeConfigurar ? `
+        <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Usuario del bot (el que termina en "bot", sin @)</label>
+        <div class="flex gap-2 mb-2">
+          <input id="tgUsuario" value="${escHtml(usuarioBot)}" placeholder="InstitutoJuanBoscoBot" data-nomayus="1" class="flex-1 px-3 py-2 rounded-lg text-sm outline-none border" style="border-color:#E1DED5" />
+          <button id="tgGuardarUsuario" class="px-3 py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">Guardar</button>
+        </div>
+        <div id="tgMsgUsuario"></div>` : (usuarioBot ? "" : `<p class="text-sm" style="color:#6C7B8A">Aún no se ha configurado el bot. Pídele al administrador que lo registre.</p>`)}
+        ${enlace ? `
+        <p class="text-xs mb-2" style="color:#6C7B8A">Enlace de invitación: <strong>${escHtml(enlace)}</strong></p>
+        <div class="flex gap-2 flex-wrap">
+          <button id="tgCopiarEnlace" class="px-3 py-2 rounded-lg text-sm font-semibold" style="background:#EEF2FB; color:#1E3A8A">Copiar enlace</button>
+          <button id="tgHoja" class="px-3 py-2 rounded-lg text-sm font-semibold" style="background:#EEF2FB; color:#1E3A8A">Hoja de invitación con QR</button>
+        </div>
+        <div id="tgHojaCaja"></div>` : ""}
+      </div>`;
+    if (puedeConfigurar) $("tgGuardarUsuario").addEventListener("click", async () => {
+      const u = $("tgUsuario").value.trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//i, "");
+      const m = $("tgMsgUsuario");
+      if (u && !/^[A-Za-z0-9_]{5,32}$/.test(u)) { m.innerHTML = errBox("El usuario debe tener de 5 a 32 caracteres (letras, números o guion bajo)."); return; }
+      const { error } = await sb.from("datos_institucion").update({ telegram_bot_usuario: u || null }).eq("id", 1);
+      if (error) { m.innerHTML = errBox(escHtml(error.message)); return; }
+      await pintarBot(); pintarEstado();
+    });
+    if (enlace) {
+      $("tgCopiarEnlace").addEventListener("click", async e => {
+        const ok = await copiarTexto(enlace);
+        e.target.textContent = ok ? "¡Copiado!" : "No se pudo copiar";
+        setTimeout(() => { e.target.textContent = "Copiar enlace"; }, 1800);
+      });
+      $("tgHoja").addEventListener("click", async () => {
+        const caja = $("tgHojaCaja");
+        caja.innerHTML = `<p class="text-xs mt-2" style="color:#6C7B8A">Generando…</p>`;
+        try {
+          await cargarLibQR(QR_GEN_LIBS, () => window.QRCode && typeof window.QRCode.toDataURL === "function", "el generador de QR");
+          const qr = await window.QRCode.toDataURL(enlace, { errorCorrectionLevel: "M", margin: 1, width: 600 });
+          const logo = document.getElementById("headerLogo")?.src || "";
+          caja.innerHTML = `
+            <div id="ibHojaTelegram" class="ib-imprimible ib-hoja p-6 rounded-xl bg-white border mt-3" style="border-color:#E1DED5; width:100%; max-width:760px; text-align:center">
+              ${logo ? `<img src="${logo}" alt="" style="height:70px; margin:0 auto 8px" />` : ""}
+              <h3 class="text-lg font-bold mb-1" style="color:#1E3A8A">Avisos del instituto por Telegram</h3>
+              <p class="text-sm mb-4" style="color:#1C2B3A">Reciba en su celular el aviso de entrada y salida de su hijo(a) y los comunicados escolares.</p>
+              <img src="${qr}" alt="QR" style="width:260px; height:260px; margin:0 auto" />
+              <p class="text-sm font-bold mt-2 mb-4" style="color:#1E3A8A">${escHtml(enlace)}</p>
+              <ol class="text-sm text-left" style="color:#1C2B3A; max-width:480px; margin:0 auto; padding-left:20px; list-style:decimal; line-height:1.7">
+                <li>Instale la aplicación <strong>Telegram</strong> (gratuita).</li>
+                <li>Escanee el código QR o abra el enlace.</li>
+                <li>Presione <strong>"Iniciar"</strong>.</li>
+                <li>Presione <strong>"Compartir mi número"</strong>. Use el celular que registró en el instituto.</li>
+              </ol>
+              <p class="text-xs mt-4" style="color:#6C7B8A">Solo se hace una vez. Si su número no es reconocido, solicite su acceso en Dirección.</p>
+            </div>
+            <button id="tgImprimirHoja" class="w-48 mx-auto block mt-3 py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">Imprimir / Descargar PDF</button>`;
+          $("tgImprimirHoja").addEventListener("click", () => imprimirSolo(null));
+        } catch (e) { caja.innerHTML = errBox(escHtml(e.message || String(e))); }
+      });
+    }
+  }
+
+  async function pintarEstado() {
+    const caja = $("tgEstado");
+    caja.innerHTML = `<p class="text-xs" style="color:#6C7B8A">Cargando familias…</p>`;
+    let rel, insc, vincs;
+    try {
+      [rel, insc, vincs] = await Promise.all([
+        traerTodo(() => sb.from("alumno_tutores").select("alumno_id, tutor_id, tutores(id, nombre_completo, telefono), alumnos(id, nombres, apellido_paterno, apellido_materno, activo)").order("tutor_id")),
+        traerTodo(() => sb.from("inscripciones").select("alumno_id, grupo_id, grupos(letra, grados(nombre, nivel))").eq("estado", "Inscrito").order("alumno_id")),
+        traerTodo(() => sb.from("telegram_vinculos").select("tutor_id, activo, pausado").order("tutor_id")),
+      ]);
+    } catch (e) { caja.innerHTML = errBox(escHtml(e.message || String(e))); return; }
+
+    const grupoDe = new Map(), grupoIdDe = new Map();
+    insc.forEach(i => { if (i.grupos && i.grupos.grados) { grupoDe.set(i.alumno_id, `${i.grupos.grados.nombre} "${i.grupos.letra}" (${i.grupos.grados.nivel})`); grupoIdDe.set(i.alumno_id, i.grupo_id); } });
+    const vincDe = new Map();
+    vincs.forEach(v => { const x = vincDe.get(v.tutor_id) || { activo: false, pausado: false }; if (v.activo) { x.activo = true; if (v.pausado) x.pausado = true; else x.pausado = x.pausado && true; } vincDe.set(v.tutor_id, x); });
+    // Solo tutores con al menos un alumno inscrito y activo
+    const tutores = new Map();
+    rel.forEach(r => {
+      if (!r.tutores || !r.alumnos || r.alumnos.activo === false || !grupoDe.has(r.alumno_id)) return;
+      if (!tutores.has(r.tutor_id)) tutores.set(r.tutor_id, { id: r.tutor_id, nombre: r.tutores.nombre_completo, tel: r.tutores.telefono || "", hijos: [], grupos: new Set() });
+      const t = tutores.get(r.tutor_id);
+      t.hijos.push(`${r.alumnos.nombres} ${r.alumnos.apellido_paterno}`);
+      t.grupos.add(grupoIdDe.get(r.alumno_id));
+    });
+    const lista = [...tutores.values()].map(t => {
+      const digitos = t.tel.replace(/\D/g, "");
+      const v = vincDe.get(t.id);
+      t.estado = digitos.length < 10 ? "sintel" : v && v.activo ? (v.pausado ? "pausado" : "vinculado") : "sinvincular";
+      return t;
+    }).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+    const cuenta = e => lista.filter(t => t.estado === e).length;
+    const gruposUnicos = [...new Map(insc.filter(i => i.grupos && i.grupos.grados).map(i => [i.grupo_id, `${i.grupos.grados.nivel} · ${i.grupos.grados.nombre} "${i.grupos.letra}"`])).entries()].sort((a, b) => a[1].localeCompare(b[1], "es"));
+    const enlace = usuarioBot ? `https://t.me/${usuarioBot}` : "";
+    const ETQ = { vinculado: ["Vinculado", "#3F7A5E", "#E6F0EA"], pausado: ["En pausa", "#B7791F", "#FFF8E6"], sinvincular: ["Sin vincular", "#B5453A", "#F5E4E1"], sintel: ["Sin teléfono", "#6C7B8A", "#F0EDE5"] };
+
+    caja.innerHTML = `
+      <div class="p-4 rounded-xl bg-white border max-w-2xl" style="border-color:#E1DED5">
+        <p class="text-sm font-semibold mb-2" style="color:#1E3A8A">Vinculación de padres de familia</p>
+        <div class="grid grid-cols-4 gap-2 mb-3 text-center">
+          ${["vinculado", "pausado", "sinvincular", "sintel"].map(e => `<div class="p-2 rounded-lg" style="background:${ETQ[e][2]}"><div class="text-lg font-bold" style="color:${ETQ[e][1]}">${cuenta(e)}</div><div class="text-xs" style="color:${ETQ[e][1]}">${ETQ[e][0]}</div></div>`).join("")}
+        </div>
+        <div class="grid grid-cols-2 gap-2 mb-2">
+          <select id="tgFGrupo" class="px-2 py-2 rounded-lg text-sm border" style="border-color:#E1DED5"><option value="">Todos los grupos</option>${gruposUnicos.map(([id, n]) => `<option value="${id}">${escHtml(n)}</option>`).join("")}</select>
+          <select id="tgFEstado" class="px-2 py-2 rounded-lg text-sm border" style="border-color:#E1DED5"><option value="">Todos los estados</option><option value="sinvincular">Sin vincular</option><option value="vinculado">Vinculados</option><option value="pausado">En pausa</option><option value="sintel">Sin teléfono</option></select>
+        </div>
+        <input id="tgBuscar" placeholder="Buscar tutor o alumno" class="w-full px-3 py-2 rounded-lg text-sm outline-none border mb-2" style="border-color:#E1DED5" />
+        <div id="tgMsgLista"></div>
+        <div id="tgLista"></div>
+      </div>`;
+
+    function pintarLista() {
+      const g = $("tgFGrupo").value, e = $("tgFEstado").value, q = $("tgBuscar").value.trim().toLowerCase();
+      const vis = lista.filter(t => (!g || t.grupos.has(g)) && (!e || t.estado === e) && (!q || (t.nombre + " " + t.hijos.join(" ")).toLowerCase().includes(q)));
+      $("tgLista").innerHTML = vis.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Sin resultados.</p>` : vis.slice(0, 300).map(t => `
+        <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color:#F0EDE5">
+          <div class="min-w-0">
+            <div class="text-sm" style="color:#1C2B3A">${escHtml(t.nombre)} <span class="text-xs px-1.5 py-0.5 rounded" style="background:${ETQ[t.estado][2]}; color:${ETQ[t.estado][1]}">${ETQ[t.estado][0]}</span></div>
+            <div class="text-xs" style="color:#6C7B8A">${escHtml(t.hijos.join(", "))} · ${escHtml(t.tel || "sin teléfono")}</div>
+          </div>
+          ${t.estado === "sinvincular" && enlace ? `<div class="flex gap-1"><button class="tgInvWa px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap" data-id="${t.id}" style="background:#25804B; color:#fff">WhatsApp</button><button class="tgInvCopiar px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap" data-id="${t.id}" style="background:#EEF2FB; color:#1E3A8A">Copiar</button></div>` : ""}
+          ${t.estado === "vinculado" || t.estado === "pausado" ? `<button class="tgProbar px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap" data-id="${t.id}" style="background:#EEF2FB; color:#1E3A8A">Enviar prueba</button>` : ""}
+        </div>`).join("") + (vis.length > 300 ? `<p class="text-xs mt-2" style="color:#6C7B8A">Se muestran 300 de ${vis.length}; usa los filtros.</p>` : "");
+      const porId = id => lista.find(t => t.id === id);
+      document.querySelectorAll(".tgInvWa").forEach(b => b.addEventListener("click", () => {
+        const t = porId(b.dataset.id);
+        if (!abrirWhatsApp(t.tel, textoInvitacionTelegram(t.nombre, enlace))) $("tgMsgLista").innerHTML = errBox("El teléfono de " + escHtml(t.nombre) + " no es válido para WhatsApp (se requieren 10 dígitos).");
+      }));
+      document.querySelectorAll(".tgInvCopiar").forEach(b => b.addEventListener("click", async () => {
+        const ok = await copiarTexto(textoInvitacionTelegram(porId(b.dataset.id).nombre, enlace));
+        b.textContent = ok ? "¡Copiado!" : "Error"; setTimeout(() => { b.textContent = "Copiar"; }, 1500);
+      }));
+      document.querySelectorAll(".tgProbar").forEach(b => b.addEventListener("click", async () => {
+        b.disabled = true; b.textContent = "Enviando…";
+        const { data, error } = await conProgreso(sb.functions.invoke("telegram", { body: { probar_tutor_id: b.dataset.id } }));
+        b.disabled = false; b.textContent = "Enviar prueba";
+        $("tgMsgLista").innerHTML = error ? errBox(escHtml(await errorDeFuncion(error))) : (data && data.enviados > 0 ? okBox("Mensaje de prueba enviado.") : errBox("No se pudo entregar el mensaje (puede que haya bloqueado el bot)."));
+      }));
+    }
+    ["tgFGrupo", "tgFEstado"].forEach(id => $(id).addEventListener("change", pintarLista));
+    $("tgBuscar").addEventListener("input", pintarLista);
+    pintarLista();
+  }
+
+  pintarBot().then(pintarEstado);
 }
 
 // ============================================================
