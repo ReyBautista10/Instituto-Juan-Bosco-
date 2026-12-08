@@ -2217,8 +2217,43 @@ const FACE_BLOQUEO_MIN_MS = 15000;     // tiempo mínimo antes de poder registra
 const FACE_BLOQUEO_AUSENCIA_MS = 5000; // y debe haber salido de la imagen al menos este tiempo
 const FACE_RECARGA_MS = 5 * 60 * 1000; // cada cuánto se vuelven a leer los rostros registrados
 
+// ---- Voz (indicaciones y avisos hablados del reconocimiento) ----
+let vozVoces = [];
+function cargarVoces() { try { vozVoces = window.speechSynthesis.getVoices() || []; } catch (e) {} }
+if ("speechSynthesis" in window) { cargarVoces(); try { window.speechSynthesis.addEventListener("voiceschanged", cargarVoces); } catch (e) {} }
+function vozActiva() { return "speechSynthesis" in window && document.getElementById("rfVoz")?.checked !== false; }
+function nombreParaVoz(n) { const p = String(n || "").trim().split(/\s+/)[0] || ""; return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase(); }
+function enMinuscula(t) { return t ? t.charAt(0).toLowerCase() + t.slice(1) : t; }
+function hablar(texto, urgente) {
+  if (!texto || !vozActiva()) return;
+  try {
+    const sy = window.speechSynthesis;
+    if (urgente || sy.pending) sy.cancel();   // lo más reciente es lo importante: no se acumulan mensajes viejos
+    const u = new SpeechSynthesisUtterance(texto);
+    u.lang = "es-MX";
+    const v = vozVoces.find(x => /^es[-_]MX/i.test(x.lang)) || vozVoces.find(x => /^es/i.test(x.lang));
+    if (v) u.voice = v;
+    u.rate = 0.95;
+    sy.speak(u);
+  } catch (e) {}
+}
+// Avisa por voz el resultado de un registro (y si se envió la notificación a la familia / al personal).
+async function anunciarRegistro(persona, r) {
+  const n = nombreParaVoz(persona.nombre);
+  const evento = r.evento === "Salida" ? "salida" : "entrada";
+  if (r.duplicado) { hablar(`${n}, ya tienes registrada tu ${evento} de hoy. Pasa el siguiente.`); return; }
+  let notificado = false;
+  try {
+    const { data, error } = await sb.rpc("telegram_tiene_destino", { p_alumno: persona.alumno_id || null, p_perfil: persona.perfil_id || null });
+    notificado = !error && data === true;
+  } catch (e) {}
+  let txt = `${n}, tu ${evento} quedó registrada.`;
+  if (notificado) txt += persona.tipo === "Alumno" ? " Se envió la notificación a tu familia por el medio oficial." : " Se envió tu notificación por el medio oficial.";
+  hablar(`${txt} Pasa el siguiente.`);
+}
+
 // ---- Prueba de vida (evita que una foto engañe al reconocimiento) ----
-const FACE_VIDA_MAX_MS = 9000;          // tiempo para cumplir el reto (parpadear o girar la cabeza)
+const FACE_VIDA_MAX_MS = 12000;         // tiempo para cumplir el reto (parpadear o girar la cabeza)
 const FACE_VIDA_REINTENTO_MS = 4000;    // espera tras un reto fallido antes de volver a intentarlo con la misma persona
 const FACE_VIDA_CABECEO_MIN = 0.08;     // cuánto debe subir o bajar la nariz (proporción entre ojos y barbilla) para contar como mirar arriba/abajo
 const FACE_VIDA_GIRO_MIN = 0.10;        // cuánto debe girar la nariz (proporción del ancho del rostro) para contar como giro
@@ -2318,6 +2353,7 @@ function esperar(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function detenerCamara() {
   kioskSesion++;
+  try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch (e) {}
   if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
   if (wakeLockRef) { try { wakeLockRef.release(); } catch (e) {} wakeLockRef = null; }
 }
@@ -2629,6 +2665,9 @@ function renderAccesos(main) {
           <p id="rfDiag" class="text-xs text-center" style="color:#6C7B8A"></p>
           <p id="rfEstado" class="text-xs mt-2" style="color:#6C7B8A">La cámara está apagada.</p>
           <label class="flex items-center gap-2 text-xs mt-2" style="color:#1E3A8A">
+            <input type="checkbox" id="rfVoz" checked /> Voz (indicaciones y avisos hablados)
+          </label>
+          <label class="flex items-center gap-2 text-xs mt-2" style="color:#1E3A8A">
             <input type="checkbox" id="rfVida" checked /> Exigir prueba de vida (girar la cabeza o abrir la boca) para evitar que una foto registre la entrada
           </label>
           <div class="flex gap-2 mt-2">
@@ -2640,12 +2679,18 @@ function renderAccesos(main) {
 
         <div class="p-4 rounded-xl bg-white border mb-3" style="border-color:#E1DED5">
           <p class="text-sm font-semibold mb-1" style="color:#1E3A8A">Registro manual</p>
-          <p class="text-xs mb-2" style="color:#6C7B8A">Úsalo si el rostro no se reconoce o la cámara no está disponible.</p>
+          <p class="text-xs mb-2" style="color:#6C7B8A">Úsalo si el rostro no se reconoce o la cámara no está disponible. Requiere autorización de un Director, Administrador o Prefecto.</p>
+          <div id="rfManualBloqueado">
+            <button id="rfManualHabilitar" class="w-full py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">🔒 Habilitar registro manual</button>
+          </div>
+          <div id="rfManualAbierto" style="display:none">
+          <div class="flex items-center justify-between mb-2"><span class="text-xs font-semibold" style="color:#3F7A5E">Registro manual habilitado (10 minutos)</span><button id="rfManualBloquear" class="px-2 py-1 rounded-lg text-xs font-semibold" style="background:#F4F1EB; color:#1E3A8A">Bloquear</button></div>
           <div class="flex gap-2">
             <input id="rfManualInput" placeholder="Buscar alumno o personal por nombre…" class="flex-1 px-3 py-2 rounded-lg text-sm outline-none border" style="border-color:#E1DED5" />
             <button id="rfManualBtn" class="px-3 py-2 rounded-lg text-sm font-semibold" style="background:#F4F1EB; color:#1E3A8A">Buscar</button>
           </div>
           <div id="rfManualResultados" class="mt-2"></div>
+          </div>
         </div>
 
         <div class="p-4 rounded-xl bg-white border" style="border-color:#E1DED5">
@@ -2677,6 +2722,24 @@ function renderAccesos(main) {
     });
     document.getElementById("rfIniciar").addEventListener("click", iniciar);
     document.getElementById("rfDetener").addEventListener("click", () => { detenerCamara(); restablecerBotones("La cámara está apagada."); });
+    // Registro manual: bloqueado hasta que un Director, Administrador o Prefecto lo autorice (dura 10 minutos).
+    let manualHasta = 0;
+    const manualAbierto = () => Date.now() < manualHasta;
+    function pintarManual() {
+      const a = document.getElementById("rfManualAbierto"), b = document.getElementById("rfManualBloqueado");
+      if (!a || !b) return;
+      a.style.display = manualAbierto() ? "" : "none";
+      b.style.display = manualAbierto() ? "none" : "";
+      if (!manualAbierto()) { const r = document.getElementById("rfManualResultados"); if (r) r.innerHTML = ""; }
+    }
+    document.getElementById("rfManualHabilitar").addEventListener("click", async () => {
+      const ok = await pedirAutorizacionSupervisor("Habilitar el registro manual");
+      if (!ok) return;
+      manualHasta = Date.now() + 10 * 60 * 1000;
+      pintarManual();
+      setTimeout(pintarManual, 10 * 60 * 1000 + 500);
+    });
+    document.getElementById("rfManualBloquear").addEventListener("click", () => { manualHasta = 0; pintarManual(); });
     document.getElementById("rfManualBtn").addEventListener("click", buscarManual);
     document.getElementById("rfManualInput").addEventListener("keydown", e => { if (e.key === "Enter") buscarManual(); });
     cargarHoy();
@@ -2720,6 +2783,7 @@ function renderAccesos(main) {
     }
 
     async function iniciar() {
+      hablar(`Reconocimiento de ${modoLectura === "Salida" ? "salidas" : "entradas"} activado.`, true);   // también "desbloquea" el audio del navegador
       const ini = document.getElementById("rfIniciar");
       const est = document.getElementById("rfEstado");
       ini.disabled = true;
@@ -2801,7 +2865,7 @@ function renderAccesos(main) {
                 let supero = false;
                 try {
                   supero = await pruebaDeVida(video, mejor.label, matcher, () => sesion === kioskSesion && !!camStream,
-                    texto => { if (reto) reto.textContent = `${persona.nombre.split(" ")[0]}: ${texto}`; },
+                    texto => { if (reto) reto.textContent = `${persona.nombre.split(" ")[0]}: ${texto}`; hablar(`${nombreParaVoz(persona.nombre)}, ${enMinuscula(texto)}`, true); },
                     texto => { const dg = document.getElementById("rfDiag"); if (dg) dg.textContent = texto; },
                     medidasRostro(det.landmarks).ear);
                 } catch (e) { supero = false; }
@@ -2810,6 +2874,7 @@ function renderAccesos(main) {
                 if (sesion !== kioskSesion) break;
                 if (!supero) {
                   retosFallidos.set(mejor.label, Date.now());
+                  hablar(`${nombreParaVoz(persona.nombre)}, no se pudo comprobar que seas una persona real. Inténtalo de nuevo.`, true);
                   mostrarBanner(errBox("No se pudo comprobar que sea una persona real (no se cumplió el movimiento pedido). Intenta de nuevo o usa el registro manual."));
                   continue;
                 }
@@ -2819,6 +2884,7 @@ function renderAccesos(main) {
                 try {
                   const r = await registrarMovimiento(persona, "Rostro", mejor.distance, modoLectura);
                   mostrarBanner(bannerRegistro(persona, r, "Rostro"));
+                  anunciarRegistro(persona, r);
                   cargarHoy();
                 } catch (e) {
                   bloqueados.delete(mejor.label);
@@ -2838,6 +2904,7 @@ function renderAccesos(main) {
             ultimoAviso = ahora;
             desconocidos = 0;
             mostrarBanner(errBox("Rostro no reconocido. Intenta de frente y con buena luz, o usa el registro manual."));
+            hablar("Rostro no reconocido. Acércate de frente y con buena luz.");
           }
         } catch (e) {
           // un cuadro fallido no detiene el reconocimiento
@@ -2848,6 +2915,7 @@ function renderAccesos(main) {
 
     // ----- Registro manual -----
     async function buscarManual() {
+      if (!manualAbierto()) { pintarManual(); return; }
       const criterio = document.getElementById("rfManualInput").value.trim();
       const res = document.getElementById("rfManualResultados");
       if (!criterio) { res.innerHTML = ""; return; }
@@ -2880,9 +2948,11 @@ function renderAccesos(main) {
         res.querySelectorAll(".rfManualSel").forEach(b => b.addEventListener("click", async () => {
           const persona = encontrados[Number(b.dataset.idx)];
           try {
+            if (!manualAbierto()) { pintarManual(); return; }
             if (!modoLectura) { mostrarBanner(errBox("Elige primero el tipo de lectura (Entradas o Salidas).")); return; }
             const r = await registrarMovimiento(persona, "Manual", null, modoLectura);
             mostrarBanner(bannerRegistro(persona, r, "Manual"));
+            anunciarRegistro(persona, r);
             document.getElementById("rfManualResultados").innerHTML = "";
             document.getElementById("rfManualInput").value = "";
             cargarHoy();
