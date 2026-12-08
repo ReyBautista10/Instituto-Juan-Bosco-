@@ -2162,6 +2162,50 @@ const FACE_BLOQUEO_MIN_MS = 15000;     // tiempo mínimo antes de poder registra
 const FACE_BLOQUEO_AUSENCIA_MS = 5000; // y debe haber salido de la imagen al menos este tiempo
 const FACE_RECARGA_MS = 5 * 60 * 1000; // cada cuánto se vuelven a leer los rostros registrados
 
+// ---- Prueba de vida (evita que una foto engañe al reconocimiento) ----
+const FACE_VIDA_MAX_MS = 9000;          // tiempo para cumplir el reto (parpadear o girar la cabeza)
+const FACE_VIDA_REINTENTO_MS = 4000;    // espera tras un reto fallido antes de volver a intentarlo con la misma persona
+const FACE_VIDA_GIRO_MIN = 0.10;        // cuánto debe girar la nariz (proporción del ancho del rostro) para contar como giro
+function distPuntos(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function ojoEAR(p) { return (distPuntos(p[1], p[5]) + distPuntos(p[2], p[4])) / (2 * distPuntos(p[0], p[3])); }
+function medidasRostro(lm) {
+  const ear = (ojoEAR(lm.getLeftEye()) + ojoEAR(lm.getRightEye())) / 2;
+  const mand = lm.getJawOutline(), nariz = lm.getNose();
+  const ancho = mand[16].x - mand[0].x;
+  const giro = ancho > 0 ? (nariz[3].x - mand[0].x) / ancho : 0.5;
+  return { ear, giro };
+}
+// Pide parpadear o girar la cabeza (al azar). Al terminar confirma que sigue siendo la misma persona.
+async function pruebaDeVida(video, clave, matcher, activo, avisar) {
+  const tipo = Math.random() < 0.5 ? "parpadeo" : "giro";
+  avisar(tipo === "parpadeo" ? "Parpadea ahora" : "Gira la cabeza hacia un lado y regresa al frente");
+  const opts = opcionesDetector();
+  const fin = Date.now() + FACE_VIDA_MAX_MS;
+  let earMax = 0, cerrado = false, base = null, girado = false, cumplido = false;
+  while (Date.now() < fin && activo()) {
+    const det = await faceapi.detectSingleFace(video, opts).withFaceLandmarks();
+    if (det) {
+      const m = medidasRostro(det.landmarks);
+      if (tipo === "parpadeo") {
+        earMax = Math.max(earMax, m.ear);
+        if (earMax >= 0.18 && m.ear < earMax * 0.72) cerrado = true;
+        else if (cerrado && m.ear > earMax * 0.88) { cumplido = true; break; }
+      } else {
+        if (base === null) base = m.giro;
+        const desv = Math.abs(m.giro - base);
+        if (desv >= FACE_VIDA_GIRO_MIN) girado = true;
+        else if (girado && desv <= 0.05) { cumplido = true; break; }
+      }
+    }
+    await esperar(30);
+  }
+  if (!cumplido || !activo()) return false;
+  // Evita el cambio de foto por cara real: la persona que cumplió el reto debe ser la misma identificada.
+  const det2 = await faceapi.detectSingleFace(video, opts).withFaceLandmarks().withFaceDescriptor();
+  if (!det2) return false;
+  return matcher.findBestMatch(det2.descriptor).label === clave;
+}
+
 let faceListo = null;
 let camStream = null;
 let kioskSesion = 0;
@@ -2489,7 +2533,11 @@ function renderAccesos(main) {
             <button type="button" class="rfModoBtn flex-1 py-2 rounded-lg text-sm font-bold border" data-modo="Salida" style="border-color:#E1DED5; background:#fff; color:#1E3A8A">Salidas</button>
           </div>
           <video id="rfVideo" class="w-full rounded-lg bg-black" style="max-height:300px; object-fit:cover; transform:scaleX(-1)" playsinline muted></video>
+          <p id="rfReto" class="text-base font-bold mt-2 text-center" style="color:#B7791F"></p>
           <p id="rfEstado" class="text-xs mt-2" style="color:#6C7B8A">La cámara está apagada.</p>
+          <label class="flex items-center gap-2 text-xs mt-2" style="color:#1E3A8A">
+            <input type="checkbox" id="rfVida" checked /> Exigir prueba de vida (parpadear o girar la cabeza) para evitar que una foto registre la entrada
+          </label>
           <div class="flex gap-2 mt-2">
             <button id="rfIniciar" class="flex-1 py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">Iniciar reconocimiento</button>
             <button id="rfDetener" class="flex-1 py-2 rounded-lg text-sm font-semibold" style="background:#F4F1EB; color:#1E3A8A; display:none">Detener</button>
@@ -2610,6 +2658,7 @@ function renderAccesos(main) {
     async function bucle(sesion) {
       const candidatos = new Map(); // clave -> cuadros seguidos
       const bloqueados = new Map(); // clave -> { registradoEn, ultimaVez }
+      const retosFallidos = new Map(); // clave -> momento del último reto fallido
       let desconocidos = 0;
       let ultimoAviso = 0;
       let ultimoKeepAlive = 0;
@@ -2640,13 +2689,30 @@ function renderAccesos(main) {
             vistos.add(mejor.label);
             const bloqueo = bloqueados.get(mejor.label);
             if (bloqueo) { bloqueo.ultimaVez = ahora; continue; }
+            const ultimoFallo = retosFallidos.get(mejor.label);
+            if (ultimoFallo && ahora - ultimoFallo < FACE_VIDA_REINTENTO_MS) continue;
 
             const frames = (candidatos.get(mejor.label) || 0) + 1;
             candidatos.set(mejor.label, frames);
             if (frames >= FACE_FRAMES_CONFIRMACION) {
               candidatos.delete(mejor.label);
-              bloqueados.set(mejor.label, { registradoEn: ahora, ultimaVez: ahora });
               const persona = personas.find(p => p.clave === mejor.label);
+              if (persona && document.getElementById("rfVida")?.checked !== false) {
+                const reto = document.getElementById("rfReto");
+                let supero = false;
+                try {
+                  supero = await pruebaDeVida(video, mejor.label, matcher, () => sesion === kioskSesion && !!camStream,
+                    texto => { if (reto) reto.textContent = `${persona.nombre.split(" ")[0]}: ${texto}`; });
+                } catch (e) { supero = false; }
+                if (reto) reto.textContent = "";
+                if (sesion !== kioskSesion) break;
+                if (!supero) {
+                  retosFallidos.set(mejor.label, Date.now());
+                  mostrarBanner(errBox("No se pudo comprobar que sea una persona real (parpadeo o giro de cabeza). Intenta de nuevo o usa el registro manual."));
+                  continue;
+                }
+              }
+              bloqueados.set(mejor.label, { registradoEn: Date.now(), ultimaVez: Date.now() });
               if (persona) {
                 try {
                   const r = await registrarMovimiento(persona, "Rostro", mejor.distance, modoLectura);
