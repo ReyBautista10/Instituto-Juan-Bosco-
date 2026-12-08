@@ -3600,6 +3600,8 @@ function renderCatedraticos(main) {
           <input id="prfNombre" value="${perfil.nombre_completo}" ${esAdmin ? "" : "disabled"} class="w-full px-3 py-2 rounded-lg text-sm mb-3 outline-none border" style="border-color:#E1DED5" />
           <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">CURP (opcional)</label>
           <input id="prfCurp" value="${perfil.curp || ""}" maxlength="18" placeholder="CURP (18 caracteres)" ${esAdmin ? "" : "disabled"} class="w-full px-3 py-2 rounded-lg text-sm mb-3 outline-none border" style="border-color:#E1DED5" />
+          <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Celular (10 dígitos, el mismo que usa en Telegram)</label>
+          <input id="prfTelefono" type="tel" inputmode="numeric" maxlength="10" value="${escHtml(perfil.telefono || "")}" placeholder="Para vincular su Telegram" ${esAdmin ? "" : "disabled"} class="w-full px-3 py-2 rounded-lg text-sm mb-3 outline-none border" style="border-color:#E1DED5" />
           <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Rol</label>
           <select id="prfRol" ${esAdmin ? "" : "disabled"} class="w-full px-3 py-2 rounded-lg text-sm mb-3 outline-none border" style="border-color:#E1DED5">
             ${["Administrador", "Director", "Secretaria", "Profesor"].map(r => `<option value="${r}" ${perfil.rol === r ? "selected" : ""}>${r}</option>`).join("")}
@@ -3634,9 +3636,12 @@ function renderCatedraticos(main) {
             return;
           }
 
+          const telPerfil = document.getElementById("prfTelefono").value.replace(/\D/g, "");
+          if (telPerfil && telPerfil.length !== 10) { msg.innerHTML = errBox("El celular debe tener 10 dígitos."); return; }
           const { error } = await sb.from("perfiles").update({
             nombre_completo: document.getElementById("prfNombre").value.trim(),
             curp: curp || null,
+            telefono: telPerfil || null,
             rol: document.getElementById("prfRol").value,
             activo: document.getElementById("prfActivo").checked,
             es_catedratico: document.getElementById("prfCatedratico").checked,
@@ -6333,6 +6338,9 @@ function renderDisciplina(main) {
 // ============================================================
 // Módulo Avisos (comunicados a padres de familia por WhatsApp)
 // ============================================================
+function etiquetaAudiencia(a) {
+  return a.audiencia === "Todos" ? "Todos" : a.audiencia === "Nivel" ? escHtml(a.nivel || "") : a.audiencia === "Profesores" ? "Solo profesores" : "Un grupo";
+}
 // Vista de solo lectura de los avisos para el profesorado.
 async function renderAvisosLectura(caja) {
   caja.innerHTML = `<p class="text-xs" style="color:#6C7B8A">Cargando…</p>`;
@@ -6342,7 +6350,7 @@ async function renderAvisosLectura(caja) {
   caja.innerHTML = `<p class="text-xs mb-3" style="color:#6C7B8A">Avisos emitidos por la Dirección. Solo lectura.</p>` + (lista.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Aún no hay avisos.</p>` : lista.map(a => `
     <div class="p-3 rounded-xl bg-white border mb-2" style="border-color:#E1DED5">
       <div class="text-sm font-semibold" style="color:#1E3A8A">${escHtml(a.titulo)}</div>
-      <div class="text-xs mb-1" style="color:#6C7B8A">${fechaLarga(a.creado_en)} · ${a.audiencia === "Todos" ? "Todos" : a.audiencia === "Nivel" ? escHtml(a.nivel || "") : "Un grupo"}</div>
+      <div class="text-xs mb-1" style="color:#6C7B8A">${fechaLarga(a.creado_en)} · ${etiquetaAudiencia(a)}</div>
       <div class="text-sm" style="color:#1C2B3A; white-space:pre-line">${escHtml(a.mensaje)}</div>
     </div>`).join(""));
 }
@@ -6395,7 +6403,7 @@ function renderAvisos(main) {
         <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">¿A quién va dirigido?</label>
         <div class="flex gap-2 flex-wrap mb-2">
           <select id="avAudiencia" class="px-3 py-2 rounded-lg text-sm border" style="border-color:#E1DED5; ${esProf ? "display:none" : ""}">
-            ${esProf ? `<option value="Grupo" selected>Un grupo</option>` : `<option value="Todos">Todos los padres de familia</option><option value="Nivel">Un nivel</option><option value="Grupo">Un grupo</option>`}
+            ${esProf ? `<option value="Grupo" selected>Un grupo</option>` : `<option value="Todos">Todos los padres de familia</option><option value="Nivel">Un nivel</option><option value="Grupo">Un grupo</option><option value="Profesores">Solo profesores (catedráticos)</option>`}
           </select>
           <select id="avNivel" class="px-3 py-2 rounded-lg text-sm border" style="border-color:#E1DED5; display:none"><option>Secundaria</option><option>Preparatoria</option></select>
           <select id="avGrupo" class="px-3 py-2 rounded-lg text-sm border" style="border-color:#E1DED5; ${esProf ? "" : "display:none"}">
@@ -6428,6 +6436,12 @@ function renderAvisos(main) {
       guardando = false;
       if (error) { msg.innerHTML = errBox(escHtml(error.message)); return; }
       msg.innerHTML = "";
+      if (esProf) {
+        // Copia por Telegram para el Director y el Administrador (sin bloquear el flujo del profesor)
+        sb.functions.invoke("telegram", { body: { copia_aviso_id: data.id } }).then(({ data: r, error: e }) => {
+          if (!e && r && r.enviados > 0) msg.innerHTML = okBox("Se envió copia de este aviso por Telegram al Director y al Administrador.");
+        }).catch(() => {});
+      }
       mostrarEnvios(document.getElementById("avEnvios"), data);
     });
   }
@@ -6442,17 +6456,18 @@ function renderAvisos(main) {
     cont.innerHTML = (lista.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Aún no hay avisos.</p>` : lista.map((a, i) => `
       <button class="avAbrir w-full text-left p-3 rounded-xl bg-white border mb-2" data-i="${i}" style="border-color:#E1DED5">
         <div class="text-sm font-semibold" style="color:#1E3A8A">${escHtml(a.titulo)}</div>
-        <div class="text-xs" style="color:#6C7B8A">${fechaLarga(a.creado_en)} · ${a.audiencia === "Todos" ? "Todos" : a.audiencia === "Nivel" ? a.nivel : "Un grupo"}</div>
+        <div class="text-xs" style="color:#6C7B8A">${fechaLarga(a.creado_en)} · ${etiquetaAudiencia(a)}</div>
       </button>`).join("")) + `<div id="avEnvios"></div>`;
     cont.querySelectorAll(".avAbrir").forEach(b => b.addEventListener("click", () => mostrarEnvios(document.getElementById("avEnvios"), lista[Number(b.dataset.i)])));
   }
 
   async function mostrarEnvios(caja, aviso, incluirTodos = false) {
     const textoGeneral = `*${aviso.titulo}*\n\n${aviso.mensaje}\n\nSaludos y excelente día.\nInstituto Juan Bosco.`;
+    const paraPersonal = aviso.audiencia === "Profesores";
     const bloqueTelegram = `
       <div class="p-4 rounded-xl bg-white border mt-4" style="border-color:#E1DED5">
         <p class="text-sm font-semibold mb-1" style="color:#1E3A8A">Enviar por Telegram</p>
-        <p class="text-xs mb-2" style="color:#6C7B8A">Llega al instante a los padres de familia ya vinculados con el bot del instituto (un mensaje por familia). Los que aún no están vinculados no lo reciben: puedes enviarles el aviso por WhatsApp.</p>
+        <p class="text-xs mb-2" style="color:#6C7B8A">${paraPersonal ? "Llega al instante a los catedráticos ya vinculados con el bot del instituto. Los que aún no están vinculados no lo reciben: puedes enviárselos por WhatsApp con el mensaje general." : "Llega al instante a los padres de familia ya vinculados con el bot del instituto (un mensaje por familia). Los que aún no están vinculados no lo reciben: puedes enviarles el aviso por WhatsApp."}</p>
         <div id="avTgMsg"></div>
         <button id="avTelegram" class="px-3 py-2 rounded-lg text-sm font-bold" style="background:#1E3A8A; color:#fff">Enviar aviso por Telegram</button>
       </div>`;
@@ -6468,12 +6483,13 @@ function renderAvisos(main) {
     function enlazarGeneral() {
       document.getElementById("avTelegram").addEventListener("click", async e => {
         const m = document.getElementById("avTgMsg");
-        if (!confirm("¿Enviar este aviso por Telegram a los padres de familia vinculados?")) return;
+        if (!confirm(paraPersonal ? "¿Enviar este aviso por Telegram a los catedráticos vinculados?" : "¿Enviar este aviso por Telegram a los padres de familia vinculados?")) return;
         const b = e.target; b.disabled = true; b.textContent = "Enviando…"; m.innerHTML = "";
         const { data, error } = await conProgreso(sb.functions.invoke("telegram", { body: { aviso_id: aviso.id } }));
         b.disabled = false; b.textContent = "Enviar aviso por Telegram";
         if (error) { m.innerHTML = errBox(escHtml(await errorDeFuncion(error))); return; }
-        m.innerHTML = okBox(`Enviado a ${data.enviados} familia(s) por Telegram.` + (data.fallidos ? ` No se pudo entregar a ${data.fallidos}.` : "") + (data.sin_vincular ? ` ${data.sin_vincular} familia(s) aún no están vinculadas (envíales el aviso por WhatsApp).` : ""));
+        const unidad = paraPersonal ? "catedrático(s)" : "familia(s)";
+        m.innerHTML = okBox(`Enviado a ${data.enviados} ${unidad} por Telegram.` + (data.fallidos ? ` No se pudo entregar a ${data.fallidos}.` : "") + (data.sin_vincular ? ` ${data.sin_vincular} ${unidad} aún no ${paraPersonal ? "están vinculados" : "están vinculadas"} (envíales el aviso por WhatsApp).` : ""));
       });
       document.getElementById("avCopiar").addEventListener("click", async e => {
         const ok = await copiarTexto(document.getElementById("avTextoGeneral").value);
@@ -6483,6 +6499,11 @@ function renderAvisos(main) {
       document.getElementById("avAbrirWa").addEventListener("click", () => {
         window.open("https://wa.me/?text=" + encodeURIComponent(document.getElementById("avTextoGeneral").value), "_blank");
       });
+    }
+    if (paraPersonal) {
+      caja.innerHTML = bloqueGeneral + `<p class="text-xs mt-3" style="color:#6C7B8A">Este aviso es solo para el personal docente: no se envía a padres de familia.</p>`;
+      enlazarGeneral();
+      return;
     }
     caja.innerHTML = `<p class="text-xs mt-3" style="color:#6C7B8A">Preparando destinatarios…</p>`;
     let q = sb.from("inscripciones").select("grupo_id, alumnos(id, nombres, apellido_paterno, apellido_materno, activo), grupos(grados(nivel))").eq("estado", "Inscrito");
@@ -6594,7 +6615,8 @@ function renderTelegram(main) {
     <h2 class="text-lg font-bold mb-1" style="color:#1E3A8A">Telegram</h2>
     <p class="text-sm mb-4" style="color:#6C7B8A">Los padres de familia se vinculan una sola vez con el bot del instituto y reciben aquí los avisos de entrada y salida de sus hijos y los comunicados.</p>
     <div id="tgBot"></div>
-    <div id="tgEstado"></div>`;
+    <div id="tgEstado"></div>
+    <div id="tgPersonal"></div>`;
   const $ = id => document.getElementById(id);
   let usuarioBot = "";
 
@@ -6747,7 +6769,64 @@ function renderTelegram(main) {
     pintarLista();
   }
 
-  pintarBot().then(pintarEstado);
+  async function pintarPersonal() {
+    const caja = $("tgPersonal");
+    let perf, vincs;
+    try {
+      [perf, vincs] = await Promise.all([
+        traerTodo(() => sb.from("perfiles").select("id, nombre_completo, rol, es_catedratico, activo, telefono").eq("activo", true).order("nombre_completo")),
+        traerTodo(() => sb.from("telegram_vinculos").select("perfil_id, activo, pausado").not("perfil_id", "is", null).order("perfil_id")),
+      ]);
+    } catch (e) { caja.innerHTML = errBox(escHtml(e.message || String(e))); return; }
+    const vincDe = new Map();
+    vincs.forEach(v => { const x = vincDe.get(v.perfil_id) || { activo: false, pausado: false }; if (v.activo) { x.activo = true; if (v.pausado) x.pausado = true; } vincDe.set(v.perfil_id, x); });
+    const lista = perf.filter(p => ["Profesor", "Director", "Administrador"].includes(p.rol) || p.es_catedratico).map(p => {
+      const digitos = (p.telefono || "").replace(/\D/g, "");
+      const v = vincDe.get(p.id);
+      p.estado = digitos.length < 10 ? "sintel" : v && v.activo ? (v.pausado ? "pausado" : "vinculado") : "sinvincular";
+      p.etiquetaRol = p.rol === "Profesor" ? "Catedrático" : p.rol + (p.es_catedratico ? " · catedrático" : "");
+      return p;
+    });
+    const ETQ = { vinculado: ["Vinculado", "#3F7A5E", "#E6F0EA"], pausado: ["En pausa", "#B7791F", "#FFF8E6"], sinvincular: ["Sin vincular", "#B5453A", "#F5E4E1"], sintel: ["Sin celular", "#6C7B8A", "#F0EDE5"] };
+    const cuenta = e => lista.filter(t => t.estado === e).length;
+    caja.innerHTML = `
+      <div class="p-4 rounded-xl bg-white border max-w-2xl mt-3" style="border-color:#E1DED5">
+        <p class="text-sm font-semibold mb-1" style="color:#1E3A8A">Personal (catedráticos y directivos)</p>
+        <p class="text-xs mb-2" style="color:#6C7B8A">Reciben el aviso de su propia entrada y salida y los avisos para profesores. El Director y el Administrador además reciben copia de los avisos que generan los catedráticos. El celular se captura en <strong>Catedráticos</strong> (editar perfil).</p>
+        <div class="grid grid-cols-4 gap-2 mb-3 text-center">
+          ${["vinculado", "pausado", "sinvincular", "sintel"].map(e => `<div class="p-2 rounded-lg" style="background:${ETQ[e][2]}"><div class="text-lg font-bold" style="color:${ETQ[e][1]}">${cuenta(e)}</div><div class="text-xs" style="color:${ETQ[e][1]}">${ETQ[e][0]}</div></div>`).join("")}
+        </div>
+        <div id="tgMsgPers"></div>
+        ${lista.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Aún no hay personal registrado.</p>` : lista.map(p => `
+        <div class="flex items-center justify-between gap-2 py-2 border-t" style="border-color:#F0EDE5">
+          <div class="min-w-0">
+            <div class="text-sm" style="color:#1C2B3A">${escHtml(p.nombre_completo)} <span class="text-xs px-1.5 py-0.5 rounded" style="background:${ETQ[p.estado][2]}; color:${ETQ[p.estado][1]}">${ETQ[p.estado][0]}</span></div>
+            <div class="text-xs" style="color:#6C7B8A">${escHtml(p.etiquetaRol)} · ${escHtml(p.telefono || "sin celular")}</div>
+          </div>
+          ${p.estado === "sinvincular" && usuarioBot ? `<div class="flex gap-1"><button class="tgPWa px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap" data-id="${p.id}" style="background:#25804B; color:#fff">WhatsApp</button><button class="tgPCopiar px-2 py-1 rounded-lg text-xs font-semibold" data-id="${p.id}" style="background:#EEF2FB; color:#1E3A8A">Copiar</button></div>` : ""}
+          ${p.estado === "vinculado" || p.estado === "pausado" ? `<button class="tgPProbar px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap" data-id="${p.id}" style="background:#EEF2FB; color:#1E3A8A">Enviar prueba</button>` : ""}
+        </div>`).join("")}
+      </div>`;
+    const enlace = usuarioBot ? `https://t.me/${usuarioBot}` : "";
+    const textoPers = nombre => `Estimado(a) ${nombre}:\n\nEl Instituto Juan Bosco enviará por Telegram su aviso de entrada y salida y los comunicados para el personal. Para activarlo:\n\n1. Instale la aplicación Telegram.\n2. Abra este enlace: ${enlace}\n3. Toque "Iniciar" y luego "Compartir mi número" (debe ser el celular registrado en el instituto).\n\nGracias.`;
+    const porId = id => lista.find(p => p.id === id);
+    caja.querySelectorAll(".tgPWa").forEach(b => b.addEventListener("click", () => {
+      const p = porId(b.dataset.id);
+      if (!abrirWhatsApp(p.telefono, textoPers(p.nombre_completo))) $("tgMsgPers").innerHTML = errBox("El celular de " + escHtml(p.nombre_completo) + " no es válido para WhatsApp.");
+    }));
+    caja.querySelectorAll(".tgPCopiar").forEach(b => b.addEventListener("click", async () => {
+      const ok = await copiarTexto(textoPers(porId(b.dataset.id).nombre_completo));
+      b.textContent = ok ? "¡Copiado!" : "Error"; setTimeout(() => { b.textContent = "Copiar"; }, 1500);
+    }));
+    caja.querySelectorAll(".tgPProbar").forEach(b => b.addEventListener("click", async () => {
+      b.disabled = true; b.textContent = "Enviando…";
+      const { data, error } = await conProgreso(sb.functions.invoke("telegram", { body: { probar_perfil_id: b.dataset.id } }));
+      b.disabled = false; b.textContent = "Enviar prueba";
+      $("tgMsgPers").innerHTML = error ? errBox(escHtml(await errorDeFuncion(error))) : (data && data.enviados > 0 ? okBox("Mensaje de prueba enviado.") : errBox("No se pudo entregar el mensaje (puede que haya bloqueado al bot)."));
+    }));
+  }
+
+  pintarBot().then(pintarEstado).then(pintarPersonal);
 }
 
 // ============================================================
