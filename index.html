@@ -303,14 +303,18 @@ async function init() {
   // Hay que registrar el listener y detectarlo ANTES de revisar la sesión normal,
   // porque si no, la app entra de una vez como si fuera un login común.
   const parametrosURL = window.location.hash + window.location.search;
-  const esRecuperacion = parametrosURL.includes("type=recovery");
+  const esInvitacion = parametrosURL.includes("type=invite");
+  const esRecuperacion = parametrosURL.includes("type=recovery") || esInvitacion;
+  let pantallaPasswordMostrada = false;
 
   sb.auth.onAuthStateChange((_event, session) => {
     state.sesion = session;
-    if (_event === "PASSWORD_RECOVERY") {
-      renderRestablecerPassword();
+    if (_event === "PASSWORD_RECOVERY" || (esInvitacion && session && !pantallaPasswordMostrada && (_event === "SIGNED_IN" || _event === "INITIAL_SESSION"))) {
+      pantallaPasswordMostrada = true;
+      renderRestablecerPassword(esInvitacion);
       return;
     }
+    if (pantallaPasswordMostrada) return; // no interrumpir la pantalla de crear contraseña
     if (!session) {
       state.perfil = null;
       detenerMonitorInactividad();
@@ -320,7 +324,13 @@ async function init() {
 
   if (esRecuperacion) {
     app.innerHTML = `<div class="min-h-screen flex items-center justify-center p-5"><p class="text-sm" style="color:#6C7B8A">Cargando…</p></div>`;
-    return; // esperamos a que dispare el evento PASSWORD_RECOVERY de arriba
+    // Esperamos el evento de arriba; si la liga está vencida/inválida y nunca llega, volvemos al flujo normal.
+    setTimeout(async () => {
+      if (pantallaPasswordMostrada) return;
+      const { data: { session } } = await sb.auth.getSession();
+      if (session && !esInvitacion) { state.sesion = session; await cargarPerfil(); } else renderLogin();
+    }, 5000);
+    return;
   }
 
   const { data: { session } } = await sb.auth.getSession();
@@ -335,7 +345,7 @@ async function init() {
 async function cargarPerfil() {
   const { data, error } = await sb
     .from("perfiles")
-    .select("id, nombre_completo, rol, activo")
+    .select("id, nombre_completo, rol, activo, es_catedratico")
     .eq("id", state.sesion.user.id)
     .single();
 
@@ -478,12 +488,12 @@ function enlazarPassword(idNueva, idConf, idLista) {
   actualizar();
 }
 
-function renderRestablecerPassword() {
+function renderRestablecerPassword(esInvitacion = false) {
   app.innerHTML = `
     <div class="min-h-screen flex items-center justify-center p-5">
       <div class="w-full max-w-sm p-6 rounded-2xl bg-white border" style="border-color:#E1DED5">
         <div class="text-center mb-6">
-          <div class="ib-brand text-lg font-semibold" style="color:#1E3A8A">Crear nueva contraseña</div>
+          <div class="ib-brand text-lg font-semibold" style="color:#1E3A8A">${esInvitacion ? "Bienvenido: crea tu contraseña" : "Crear nueva contraseña"}</div>
         </div>
         <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Nueva contraseña</label>
         ${htmlCampoPassword("restNueva", "mb-2")}${htmlChecklistPassword("restLista", true)}
@@ -507,7 +517,10 @@ function renderRestablecerPassword() {
     if (error) { msg.innerHTML = errBox(escHtml(traducirErrorAuth(error.message))); return; }
 
     msg.innerHTML = okBox("Contraseña actualizada. Entrando…");
-    setTimeout(async () => { await cargarPerfil(); }, 1200);
+    setTimeout(async () => {
+      try { history.replaceState(null, "", window.location.pathname); } catch (e) {}
+      await cargarPerfil();
+    }, 1200);
   });
 }
 
@@ -554,9 +567,23 @@ async function cerrarSesion() {
 // App principal: header + menú + contenido de la sección
 // ============================================================
 // Secciones que realmente puede ver la persona en sesión (por rol y, en Calificaciones, por materias/solicitudes).
+// Un Prefecto que también es catedrático trabaja como profesor en sus clases (Calificaciones, Asistencia y Avisos de sus grupos).
+function esDocentePuro() {
+  const p = state.perfil;
+  return p.rol === "Profesor" || (p.rol === "Prefecto" && !!p.es_catedratico);
+}
+// Secciones propias del catedrático que se suman a las del rol cuando la persona "también es catedrático".
+const MENU_CATEDRATICO = ["calificaciones", "asistencia"];
 function menuDelUsuario() {
   const ci = state.calInfo;
-  return MENU.filter(m => m.roles.includes(state.perfil.rol) && (m.id !== "calificaciones" || state.perfil.rol === "Profesor" || (ci && (ci.propias > 0 || ci.pend > 0))));
+  const p = state.perfil;
+  return MENU.filter(m => {
+    const porRol = m.roles.includes(p.rol);
+    const porCatedra = !!p.es_catedratico && (MENU_CATEDRATICO.includes(m.id) || (m.id === "avisos" && p.rol === "Prefecto"));
+    if (!porRol && !porCatedra) return false;
+    if (m.id === "calificaciones") return esDocentePuro() || (ci && (ci.propias > 0 || ci.pend > 0));
+    return true;
+  });
 }
 
 function renderApp() {
@@ -616,7 +643,7 @@ async function cargarCalInfo() {
     const rol = state.perfil.rol;
     const r1 = await sb.from("profesor_materias_grupos").select("id", { count: "exact", head: true }).eq("profesor_id", state.perfil.id);
     let pend = 0;
-    if (rol !== "Profesor") {
+    if (!esDocentePuro() && rol !== "Prefecto") {
       const r2 = await sb.from("solicitudes_criterios").select("id", { count: "exact", head: true }).eq("estado", "Pendiente");
       const r3 = await sb.from("solicitudes_calificaciones").select("id", { count: "exact", head: true }).eq("estado", "Pendiente");
       pend = (r2.count || 0) + (r3.count || 0);
@@ -774,7 +801,7 @@ const MENU_DESCRIPCIONES_PROFESOR = {
 function renderInicio(main) {
   const rol = state.perfil.rol;
   const secciones = menuDelUsuario().filter(m => m.id !== "inicio" && m.construido !== false);
-  const desc = m => (rol === "Profesor" && MENU_DESCRIPCIONES_PROFESOR[m.id]) || MENU_DESCRIPCIONES[m.id] || "";
+  const desc = m => (esDocentePuro() && MENU_DESCRIPCIONES_PROFESOR[m.id]) || MENU_DESCRIPCIONES[m.id] || "";
   main.innerHTML = `
     <h2 class="text-lg font-bold mb-1" style="color:#1E3A8A">Bienvenido/a, ${escHtml(state.perfil.nombre_completo)}</h2>
     <p class="text-sm mb-4" style="color:#6C7B8A">Tu rol: <strong>${escHtml(rol)}</strong>. Estas son las secciones disponibles en tu sesión:</p>
@@ -2253,7 +2280,7 @@ async function anunciarRegistro(persona, r) {
 }
 
 // ---- Prueba de vida (evita que una foto engañe al reconocimiento) ----
-const FACE_VIDA_MAX_MS = 12000;         // tiempo para cumplir el reto (parpadear o girar la cabeza)
+const FACE_VIDA_MAX_MS = 10000;         // tiempo para cumplir el reto (parpadear o girar la cabeza)
 const FACE_VIDA_REINTENTO_MS = 4000;    // espera tras un reto fallido antes de volver a intentarlo con la misma persona
 const FACE_VIDA_CABECEO_MIN = 0.08;     // cuánto debe subir o bajar la nariz (proporción entre ojos y barbilla) para contar como mirar arriba/abajo
 const FACE_VIDA_GIRO_MIN = 0.10;        // cuánto debe girar la nariz (proporción del ancho del rostro) para contar como giro
@@ -5217,7 +5244,7 @@ function elegirCalificacionEntera(detalle, valor, bajo, alto) {
 
 function renderCalificaciones(main) {
   const puedeExenciones = state.perfil.rol === "Administrador";
-  const esProfesor = state.perfil.rol === "Profesor";
+  const esProfesor = esDocentePuro();
 
   main.innerHTML = `
     <h2 class="text-lg font-bold mb-4" style="color:#1E3A8A">Calificaciones y Evaluación</h2>
@@ -6594,7 +6621,7 @@ async function renderAvisosLectura(caja) {
 }
 
 function renderAvisos(main) {
-  const esProf = state.perfil.rol === "Profesor";
+  const esProf = esDocentePuro();
   let tabActivo = "nuevo";
   main.innerHTML = `
     <h2 class="text-lg font-bold mb-4" style="color:#1E3A8A">Avisos</h2>
